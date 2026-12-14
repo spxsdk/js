@@ -1,0 +1,58 @@
+# Publishes <name>/ to npm as @spxjs/<name> when SP's CI tags <name>/vX.Y.Z.
+name: publish
+
+on:
+  push:
+    tags: ["*/v*"]
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: package.json
+      - name: Check the version
+        shell: bash
+        run: |
+          name=${GITHUB_REF_NAME%/v*}
+          version=${GITHUB_REF_NAME##*/v}
+          actual=$(jq -r .version "$name/package.json")
+          if [ "$actual" != "$version" ]; then
+            echo "::error::$name/package.json has version $actual, but the tag $GITHUB_REF_NAME names $version."
+            exit 1
+          fi
+          echo "PACKAGE_DIR=$name" >> "$GITHUB_ENV"
+      # npm sets a trusted publisher only on a package that exists, so a public SDK's first release needs its placeholder.
+      - name: Check that the package exists
+        shell: bash
+        run: |
+          package=$(jq -r .name "$PACKAGE_DIR/package.json")
+          if ! out=$(npm view "$package" name 2>&1); then
+            if grep -q E404 <<<"$out"; then
+              echo "::error::npm has no $package. An owner of the spxjs npm organization publishes its placeholder, 0.0.0, deprecates it, and sets this workflow as its trusted publisher."
+            else
+              echo "$out"
+            fi
+            exit 1
+          fi
+      # npm's trusted publishing signs the job in with its identity token; no npm token is set.
+      - name: Publish the package
+        shell: bash
+        run: |
+          cd "$PACKAGE_DIR"
+          pnpm publish --no-git-checks
